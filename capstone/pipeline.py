@@ -412,10 +412,77 @@ def run_tests() -> dict:
     return REPORT["tests"]
 
 
+ICEBERG = OUT / "iceberg"
+
+
+def duckdb_metadata_path(location: str) -> str:
+    """A plain path for DuckDB's iceberg_scan (on Windows, no slash before the drive letter)."""
+    path = location.split("://", 1)[-1]
+    return path[1:] if len(path) > 2 and path[0] == "/" and path[2] == ":" else path
+
+
 @step
 def write_iceberg() -> int:
     """The mart as an Iceberg table partitioned by month of the order date (Lab 4.1)."""
-    raise NotImplementedError("your code here")
+    import duckdb
+    import pyarrow as pa
+    from pyiceberg.catalog.sql import SqlCatalog
+    from pyiceberg.exceptions import NoSuchTableError
+    from pyiceberg.transforms import MonthTransform
+
+    with Q.connect(DB) as con:
+        mart = Q.mart_table(con)   # the fact at order-line grain with its dimensions' attributes
+    mart = mart.cast(pa.schema([pa.field(f.name, pa.float64() if pa.types.is_decimal(f.type) else f.type) for f in mart.schema]))
+
+    ICEBERG.mkdir(parents=True, exist_ok=True)
+    catalog = SqlCatalog("qafila", uri=f"sqlite:///{Q.posix(ICEBERG)}/catalog.db", warehouse=Q.posix(ICEBERG))
+    catalog.create_namespace_if_not_exists("mart")
+    try:
+        table = catalog.load_table("mart.margin_lines")
+        table.overwrite(mart)          # a later run: one new snapshot, the earlier ones stay readable
+    except NoSuchTableError:
+        table = catalog.create_table("mart.margin_lines", schema=mart.schema)
+        with table.update_spec() as spec:   # hidden partition: queries filter on order_date and still prune
+            spec.add_field("order_date", MonthTransform(), "order_month")
+        months = sorted(set(mart["month"].to_pylist()))
+        for m in months:                    # the first load, month by month as the months closed: one snapshot each
+            table.append(mart.filter(pa.compute.equal(mart["month"], m)))
+    table = catalog.load_table("mart.margin_lines")
+    snapshots = table.inspect.snapshots().to_pandas()
+    first, current = int(snapshots.snapshot_id.iloc[0]), table.current_snapshot().snapshot_id
+
+    # read it back from a second engine (DuckDB's iceberg extension), the current and the first snapshot
+    sql = "SELECT month, round(sum(revenue), 2), round(sum(cost), 2), round(sum(margin), 2) FROM {} GROUP BY 1 ORDER BY 1"
+    duck = duckdb.connect()
+    duck.execute("INSTALL iceberg")
+    duck.execute("LOAD iceberg")
+    meta = duckdb_metadata_path(table.metadata_location)
+    by_engine = {}
+    for name, sid in (("current", current), ("first", first)):
+        t = table.scan(snapshot_id=sid).to_arrow()  # noqa: F841 - read by DuckDB below
+        by_engine[name] = {"pyiceberg": duck.sql(sql.format("t")).fetchall(),
+                           "duckdb": duck.execute(sql.format(f"iceberg_scan('{meta}', snapshot_from_id = {sid})")).fetchall()}
+    rows_duckdb = duck.execute(f"SELECT count(*) FROM iceberg_scan('{meta}')").fetchall()[0][0]
+    duck.close()
+
+    files = table.inspect.files().to_pandas()
+    ref = {r["month"]: r["margin"] for r in Q.reference("finance_answers")["q1_monthly"]}
+    REPORT["iceberg"] = {
+        "table": "mart.margin_lines", "partition_spec": str(table.spec()), "snapshots": len(snapshots),
+        "first_snapshot": first, "current_snapshot": current, "data_files": len(files), "rows": rows_duckdb,
+        "months_in_first_snapshot": [r[0] for r in by_engine["first"]["duckdb"]],
+        "margin_by_month_current": [[r[0], float(r[3])] for r in by_engine["current"]["duckdb"]],
+    }
+    REPORT["tests"]["iceberg: partitioned by month(order_date), one file or more per month"] = (
+        "month" in str(table.spec()) and len(files) >= len(ref))
+    REPORT["tests"]["iceberg: PyIceberg and DuckDB agree on the current snapshot"] = (
+        by_engine["current"]["pyiceberg"] == by_engine["current"]["duckdb"])
+    REPORT["tests"]["iceberg: PyIceberg and DuckDB agree on the first snapshot"] = (
+        by_engine["first"]["pyiceberg"] == by_engine["first"]["duckdb"] and len(by_engine["first"]["duckdb"]) >= 1)
+    REPORT["tests"]["iceberg: the current snapshot equals finance's monthly margin"] = (
+        len(by_engine["current"]["duckdb"]) == len(ref)
+        and all(abs(float(m) - ref[mo]) < 1 for mo, _, _, m in by_engine["current"]["duckdb"]))
+    return rows_duckdb
 
 
 @step
