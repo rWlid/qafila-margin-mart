@@ -321,10 +321,95 @@ def backfill(month: str) -> int:
     return sum(1 for m in after if after[m] != before.get(m))
 
 
+STAR = """FROM mart.fct_order_line f JOIN mart.dim_customer c USING (customer_id) JOIN mart.dim_product p USING (product_id)
+          LEFT JOIN mart.dim_supplier s USING (supplier_key)"""
+M = "round(sum(revenue), 2) AS revenue, round(sum(cost), 2) AS cost, round(sum(revenue) - sum(cost), 2) AS margin"
+QUESTIONS = {   # finance's five questions, answered from the star only (never from staging)
+    "q1_monthly": f"SELECT strftime(order_date, '%Y-%m') AS month, {M} {STAR} GROUP BY 1 ORDER BY 1",
+    "q2_type_city": f"SELECT customer_type, city, {M} {STAR} GROUP BY 1, 2 ORDER BY 1, 2",
+    "q3_country_at_order": f"SELECT coalesce(s.country, 'Unknown') AS country, {M} {STAR} GROUP BY 1 ORDER BY 1",
+    "q4_category_month": f"SELECT category, strftime(order_date, '%Y-%m') AS month, {M} {STAR} GROUP BY 1, 2 ORDER BY 1, 2",
+    "q5_city_after_freight": f"""SELECT city, {M}, round(sum(freight), 2) AS freight,
+                                 round(sum(revenue) - sum(cost) - sum(freight), 2) AS margin_after_freight {STAR} GROUP BY 1 ORDER BY 1""",
+}
+MEASURES = ("revenue", "cost", "margin", "margin_pct", "freight", "margin_after_freight")
+
+# A test is a query that returns the rows breaking a rule: zero rows is a pass.
+TESTS = {
+    # grain
+    "fct_order_line: one row per (order_id, line_no)":
+        "SELECT order_id, line_no FROM mart.fct_order_line GROUP BY ALL HAVING count(*) > 1",
+    "fct_order_line: every line of a confirmed order, once": """
+        SELECT 1 WHERE (SELECT count(*) FROM mart.fct_order_line) <>
+              (SELECT count(*) FROM stg.order_lines l JOIN stg.orders o ON o.order_id = l.order_id AND o.status = 'confirmed')""",
+    "fct_order_line: no cancelled or re-sent line":
+        "SELECT * FROM mart.fct_order_line f JOIN stg.orders o USING (order_id) WHERE o.status <> 'confirmed'",
+    "margin_monthly: one row per month": "SELECT month FROM mart.margin_monthly GROUP BY 1 HAVING count(*) > 1",
+    # keys
+    "dim_customer: customer_id unique and not null":
+        "SELECT customer_id FROM mart.dim_customer GROUP BY 1 HAVING count(*) > 1 OR customer_id IS NULL",
+    "dim_product: product_id unique and not null":
+        "SELECT product_id FROM mart.dim_product GROUP BY 1 HAVING count(*) > 1 OR product_id IS NULL",
+    "dim_supplier: supplier_key unique and not null":
+        "SELECT supplier_key FROM mart.dim_supplier GROUP BY 1 HAVING count(*) > 1 OR supplier_key IS NULL",
+    "raw.supplier_prices: one row per version (price_id, updated_at)":
+        "SELECT price_id, updated_at FROM raw.supplier_prices GROUP BY ALL HAVING count(*) > 1",
+    "raw._load_state: the cursor is the latest version loaded from the API": """
+        SELECT 1 FROM raw._load_state WHERE source = 'supplier_prices' AND CAST(cursor AS TIMESTAMPTZ) <>
+              (SELECT max(updated_at) FROM raw.supplier_prices WHERE updated_at < TIMESTAMPTZ '2026-11-01 00:00:00+03')""",
+    # relationships
+    "fct -> dim_customer (the unknown member included)":
+        "SELECT * FROM mart.fct_order_line WHERE customer_id NOT IN (SELECT customer_id FROM mart.dim_customer)",
+    "fct -> dim_product": "SELECT * FROM mart.fct_order_line WHERE product_id NOT IN (SELECT product_id FROM mart.dim_product)",
+    "fct -> dim_supplier (the version valid when the order was created)":
+        "SELECT * FROM mart.fct_order_line WHERE supplier_key IS NULL OR supplier_key NOT IN (SELECT supplier_key FROM mart.dim_supplier)",
+    # history
+    "supplier history: no overlapping ranges": """
+        SELECT * FROM mart.dim_supplier a JOIN mart.dim_supplier b USING (supplier_id)
+        WHERE a.valid_from < b.valid_from AND a.valid_to > b.valid_from""",
+    "supplier history: one current version per supplier of the source": """
+        SELECT supplier_id FROM raw.suppliers WHERE supplier_id NOT IN
+              (SELECT supplier_id FROM raw.supplier_history WHERE valid_to IS NULL)
+        UNION ALL SELECT supplier_id FROM raw.supplier_history WHERE valid_to IS NULL GROUP BY 1 HAVING count(*) > 1""",
+    # cost and freight
+    "freight counted once": """
+        SELECT 1 WHERE abs((SELECT sum(freight) FROM mart.fct_order_line) - (SELECT sum(freight_sar) FROM stg.shipments)) >= 2""",
+    "every supplier spelling maps to the product's supplier":
+        "SELECT * FROM stg.supplier_prices_clean WHERE supplier_id IS NULL OR supplier_id <> product_supplier",
+    "cleaned API prices equal the ERP price list within one halala": """
+        SELECT * FROM stg.supplier_prices_clean a FULL JOIN stg.prices e USING (product_id, valid_from)
+        WHERE a.cost_piece_sar IS NULL OR e.cost_piece_sar IS NULL OR abs(a.cost_piece_sar - e.cost_piece_sar) > 0.011""",
+}
+
+
 @step
 def run_tests() -> dict:
     """Grain, keys, relationships and the reconciliation with finance's five answers (Lab 3.1)."""
-    raise NotImplementedError("your code here")
+    import pandas as pd
+
+    failing: dict[str, int] = {}
+    with Q.connect(DB) as con:
+        for name, sql in TESTS.items():
+            failing[name] = con.execute(f"SELECT count(*) FROM ({sql})").fetchall()[0][0]
+            REPORT["tests"][name] = failing[name] == 0
+        # reconciliation: each of finance's answers, group by group, within a few riyals of rounding
+        reconciliation = {}
+        for q, rows in Q.reference("finance_answers").items():
+            ref = pd.DataFrame(rows)
+            mine = con.sql(QUESTIONS[q]).df()
+            keys = [c for c in ref.columns if c not in MEASURES]
+            m = ref.merge(mine, on=keys, suffixes=("_ref", ""), how="outer")
+            worst = max(float((m[f"{v}_ref"] - m[v].astype(float)).abs().max()) for v in ("revenue", "cost", "margin"))
+            matched = int(m["revenue"].notna().sum()) if len(m) == len(ref) else -1
+            reconciliation[q] = {"groups": len(ref), "matched": matched, "largest_difference_sar": round(worst, 2)}
+            REPORT["tests"][f"finance {q}: every group matches within 5 SAR"] = matched == len(ref) and worst < 5
+        ref = {r["month"]: r["margin"] for r in Q.reference("finance_answers")["q1_monthly"]}
+        months = dict(con.execute("SELECT month, margin FROM mart.margin_monthly").fetchall())
+        REPORT["tests"]["margin_monthly equals finance's monthly margin"] = (
+            set(months) == set(ref) and all(abs(float(months[k]) - ref[k]) < 1 for k in ref))
+    REPORT["test_failing_rows"] = failing
+    REPORT["reconciliation"] = reconciliation
+    return REPORT["tests"]
 
 
 @step
