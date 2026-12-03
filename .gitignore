@@ -1,0 +1,21 @@
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Run outputs (commit copies of run_report.json under evidence/ instead)
+artifacts/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Editors and systems
+.DS_Store
+Thumbs.db
