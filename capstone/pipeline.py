@@ -59,11 +59,32 @@ def land_raw():
 PRICE_COLS = ["price_id", "product_id", "supplier_name", "cost", "currency", "unit", "valid_from", "updated_at", "incoterm"]
 
 
-def fetch_since(base_url: str, since: str = "") -> tuple[list[dict], int]:
-    """Follow every page from `updated_since`; on a 429 wait Retry-After and repeat the same request (Lab 2.1)."""
-    records, throttled, params = [], 0, {"updated_since": since}
+MAX_RETRIES, RETRY_DELAY = 3, 0.2   # the retry policy of Lab 3.4: transient failures only, never a failed check
+
+
+def get_with_retries(url: str, params: dict) -> tuple[requests.Response, int]:
+    """One request, retried on what can succeed on a second try: a timeout, a dropped connection, a 5xx."""
+    for attempt in range(MAX_RETRIES + 1):
+        try:
+            resp = requests.get(url, params=params, timeout=10)
+            if resp.status_code < 500:
+                return resp, attempt
+            error: Exception = requests.HTTPError(f"{resp.status_code} from {url}")
+        except (requests.ConnectionError, requests.Timeout) as e:
+            error = e
+        if attempt == MAX_RETRIES:
+            raise error
+        time.sleep(RETRY_DELAY * 2 ** attempt)
+    raise AssertionError("unreachable")
+
+
+def fetch_since(base_url: str, since: str = "") -> tuple[list[dict], int, int]:
+    """Follow every page from `updated_since`; on a 429 wait Retry-After and repeat the same request (Lab 2.1),
+    on a transient failure retry it (Lab 3.4). Returns the records, the 429s met and the retries made."""
+    records, throttled, retries, params = [], 0, 0, {"updated_since": since}
     while True:
-        resp = requests.get(f"{base_url}/prices", params=params, timeout=10)
+        resp, retried = get_with_retries(f"{base_url}/prices", params)
+        retries += retried
         if resp.status_code == 429:
             throttled += 1
             time.sleep(float(resp.headers.get("Retry-After", "1")))
@@ -72,14 +93,14 @@ def fetch_since(base_url: str, since: str = "") -> tuple[list[dict], int]:
         page = resp.json()
         records += page["data"]
         if not page["next_cursor"]:
-            return records, throttled
+            return records, throttled, retries
         params = {"cursor": page["next_cursor"]}
 
 
 @step
 def ingest_supplier_api() -> int:
     """Incremental, idempotent load of the supplier price API: a key per version and a stored cursor (Lab 2.1)."""
-    api = Q.SupplierAPI(release=2)  # the API as it stood on 31 October
+    api = Q.SupplierAPI(release=2, fail_first=2)  # the API as it stood on 31 October; its first two requests answer 503
     con = Q.connect(DB)
     try:
         con.execute("CREATE SCHEMA IF NOT EXISTS raw")
@@ -90,7 +111,7 @@ def ingest_supplier_api() -> int:
         con.execute("CREATE TABLE IF NOT EXISTS raw._load_state (source VARCHAR PRIMARY KEY, cursor VARCHAR, updated TIMESTAMPTZ)")
 
         row = con.execute("SELECT cursor FROM raw._load_state WHERE source = 'supplier_prices'").fetchall()
-        new, throttled = fetch_since(api.url, row[0][0] if row else "")
+        new, throttled, retries = fetch_since(api.url, row[0][0] if row else "")
         before = con.execute("SELECT count(*) FROM raw.supplier_prices").fetchall()[0][0]
         if new:
             con.execute("BEGIN TRANSACTION")  # rows and cursor change together, or neither does
@@ -108,7 +129,9 @@ def ingest_supplier_api() -> int:
     finally:
         con.close()
         api.stop()
-    REPORT["supplier_api"] = {"fetched": len(new), "inserted": inserted, "throttled": throttled, "requests": api.requests}
+    REPORT["supplier_api"] = {"fetched": len(new), "inserted": inserted, "throttled": throttled, "retries": retries,
+                              "requests": api.requests}
+    REPORT["tests"]["API: the two 503s were absorbed by retries"] = retries == 2
     return inserted
 
 
@@ -598,6 +621,8 @@ def report():
 
 def main(batch: str = "fixed", backfill_month: str | None = None) -> dict:
     t = time.perf_counter()
+    REPORT.update({"run_id": RUN_ID, "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "batch": batch,
+                   "backfill_month": backfill_month})
     land_raw()
     ingest_supplier_api()
     ingest_supplier_changes()
