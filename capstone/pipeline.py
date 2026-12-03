@@ -215,16 +215,110 @@ def contract_gate(batch_file: str) -> bool:
     return True
 
 
+AR_DIGITS, EN_DIGITS = "٠١٢٣٤٥٦٧٨٩٫", "0123456789."
+
+
+def normalise(e):
+    """One spelling per supplier name: trim, drop the company prefix and tatweel, unify alef and taa marbuta (Lab 2.4)."""
+    return (e.str.strip_chars()
+             .str.replace(r"^(شركة|مؤسسة)\s+", "")
+             .str.replace_all("ـ", "", literal=True)
+             .str.replace_all(r"[أإآ]", "ا")
+             .str.replace_all("ة", "ه", literal=True)
+             .str.replace_all(r"\s+", " "))
+
+
 @step
-def build_models() -> dict:
+def clean_supplier_prices() -> int:
+    """Costs to SAR per piece and supplier names to ids, each rule logged with the rows it changed (Lab 2.4)."""
+    import polars as pl
+
+    log: list[dict] = []
+
+    def apply(df, rules):
+        for name, column, expr in rules:
+            before = df[column] if column in df.columns else None
+            df = df.with_columns(expr.alias(column))
+            changed = len(df) if before is None else int((df[column].cast(pl.String) != before.cast(pl.String)).fill_null(True).sum())
+            log.append({"rule": name, "column": column, "rows_changed": changed})
+        return df
+
+    with Q.connect(DB) as con:
+        # the latest version of each price, from the API load and any batch the contract let through
+        raw = con.sql("""SELECT price_id, product_id, supplier_name, cost, currency, unit,
+                                CAST(valid_from AS VARCHAR) AS valid_from, updated_at
+                         FROM raw.supplier_prices
+                         QUALIFY row_number() OVER (PARTITION BY price_id ORDER BY updated_at DESC) = 1""").pl()
+        products = con.sql("SELECT product_id, CAST(units_per_carton AS INTEGER) AS units_per_carton, "
+                           "supplier_id AS product_supplier FROM raw.products").pl()
+        suppliers = con.sql("SELECT supplier_id, name_ar FROM raw.supplier_snapshot "
+                            "UNION SELECT supplier_id, name_ar FROM raw.suppliers").pl()
+
+        df = apply(raw.with_columns(pl.col("cost").alias("cost_text")), [
+            ("digits", "cost_text", pl.col("cost").str.strip_chars()
+                .str.replace_many(dict(zip(AR_DIGITS, EN_DIGITS))).str.replace(",", ".", literal=True)),
+            ("to_sar", "cost_sar", pl.col("cost_text").cast(pl.Float64)
+                * pl.col("currency").replace_strict(Q.RATES, return_dtype=pl.Float64)),
+        ])
+        df = df.join(products, on="product_id", how="left")
+        df = apply(df, [("per_piece", "cost_piece_sar",   # rounded once, at the end
+                         (pl.when(pl.col("unit") == "carton").then(pl.col("cost_sar") / pl.col("units_per_carton"))
+                          .otherwise(pl.col("cost_sar"))).round(2))])
+        names = suppliers.select(normalise(pl.col("name_ar")).alias("name_key"), "supplier_id").unique("name_key")
+        df = apply(df, [("name_key", "name_key", normalise(pl.col("supplier_name")))])
+        df = df.join(names, on="name_key", how="left")
+        log.append({"rule": "supplier_id", "column": "supplier_id", "rows_changed": int(df["supplier_id"].is_not_null().sum())})
+
+        clean = df.select("price_id", "product_id", "supplier_id", "product_supplier", "supplier_name", "valid_from",
+                          "cost_piece_sar", "updated_at")
+        con.execute("CREATE SCHEMA IF NOT EXISTS stg")
+        con.execute("CREATE OR REPLACE TABLE stg.supplier_prices_clean AS SELECT * EXCLUDE (valid_from), "
+                    "CAST(valid_from AS DATE) AS valid_from FROM clean")
+    REPORT["cleaning_rules"] = log
+    return len(clean)
+
+
+RUN_ID = time.strftime("%Y%m%dT%H%M%S")
+
+
+def write_margin_months(con, months: list[str] | None = None) -> list[str]:
+    """The monthly margin is partitioned by month: delete the months, insert them again, stamp them with the run."""
+    _, body = Q.model_sql("margin_monthly")
+    con.execute(f"CREATE OR REPLACE TEMP TABLE margin_new AS {body}")
+    con.execute("""CREATE TABLE IF NOT EXISTS mart.margin_monthly AS
+                   SELECT *, CAST(NULL AS VARCHAR) AS built_by, CAST(NULL AS TIMESTAMPTZ) AS built_at FROM margin_new WHERE false""")
+    months = months or [r[0] for r in con.execute("SELECT month FROM margin_new ORDER BY 1").fetchall()]
+    con.execute("BEGIN TRANSACTION")
+    con.execute("DELETE FROM mart.margin_monthly WHERE list_contains(?, month)", [months])
+    con.execute("INSERT INTO mart.margin_monthly SELECT *, ?, now() FROM margin_new WHERE list_contains(?, month)", [RUN_ID, months])
+    con.execute("COMMIT")
+    return months
+
+
+@step
+def build_models(all_months: bool = True) -> dict:
     """Staging, dimensions, the fact at order-line grain and the monthly mart (Labs 3.1 and 3.2)."""
-    raise NotImplementedError("your code here")
+    with Q.connect(DB) as con:
+        # the models of models/ in their order, as plain DuckDB (SQLMesh's MODEL header is read and skipped)
+        built = Q.build_models(con, names=[m for m in Q.MODEL_ORDER if m != "margin_monthly"])
+        exists = con.execute("SELECT count(*) FROM information_schema.tables "
+                             "WHERE table_schema = 'mart' AND table_name = 'margin_monthly'").fetchall()[0][0]
+        # a backfill run leaves the monthly mart to backfill(); a first run has no months yet, so it writes them all
+        months = write_margin_months(con) if all_months or not exists else []
+        counts = {t: con.execute(f"SELECT count(*) FROM {t}").fetchall()[0][0] for t in built + ["mart.margin_monthly"]}
+    REPORT["models"] = {"built": built + ["mart.margin_monthly"], "months_written": months}
+    return counts
 
 
 @step
 def backfill(month: str) -> int:
     """After a fix, rebuild one month of the monthly mart and leave the other months as they were (Lab 3.4)."""
-    raise NotImplementedError("your code here")
+    with Q.connect(DB) as con:
+        before = dict(con.execute("SELECT month, built_by FROM mart.margin_monthly").fetchall())
+        write_margin_months(con, [month])
+        after = dict(con.execute("SELECT month, built_by FROM mart.margin_monthly").fetchall())
+    REPORT["backfill"] = {"month": month, "run_id": RUN_ID, "built_by_before": before, "built_by_after": after}
+    return sum(1 for m in after if after[m] != before.get(m))
 
 
 @step
@@ -268,7 +362,8 @@ def main(batch: str = "fixed", backfill_month: str | None = None) -> dict:
         print("contract failed:", REPORT.get("contract_failed_checks"), "- the mart is not refreshed")
         REPORT["mart_refreshed"] = False
     else:
-        build_models()
+        clean_supplier_prices()
+        build_models(all_months=backfill_month is None)
         if backfill_month:
             backfill(backfill_month)
         run_tests()
