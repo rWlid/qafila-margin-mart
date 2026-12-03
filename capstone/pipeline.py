@@ -178,10 +178,41 @@ def ingest_supplier_changes() -> int:
     return versions
 
 
+CONTRACT = LABS / "contracts" / "supplier_prices.odcs.yaml"
+
+
+def mart_fingerprint(con) -> dict | None:
+    """What finance reads: the monthly margin, summarised; None before the first refresh."""
+    if not con.execute("SELECT count(*) FROM information_schema.tables "
+                       "WHERE table_schema = 'mart' AND table_name = 'margin_monthly'").fetchall()[0][0]:
+        return None
+    rows, margin = con.execute("SELECT count(*), round(sum(margin), 2) FROM mart.margin_monthly").fetchall()[0]
+    return {"months": rows, "total_margin": float(margin or 0)}
+
+
 @step
 def contract_gate(batch_file: str) -> bool:
     """Land the November batch and run the ODCS contract; True when the refresh may go on (Lab 3.3)."""
-    raise NotImplementedError("your code here")
+    contract = G.load(CONTRACT)
+    with Q.connect(DB) as con:
+        # the batch is landed in raw as it arrived, whatever happens next
+        con.execute(f"""CREATE OR REPLACE TABLE raw.supplier_batch AS
+            SELECT * FROM read_json('{Q.posix(Q.RAW / 'supplier_api' / batch_file)}', format = 'newline_delimited')""")
+        results = G.run(con, contract, "raw.supplier_batch")
+        failed = [r["id"] for r in results if not r["passed"]]
+        REPORT["contract"] = {"contract": contract["id"], "version": contract["version"], "batch": batch_file,
+                              "checks": [{k: r[k] for k in ("id", "value", "passed", "error")} for r in results]}
+        REPORT["contract_failed_checks"] = failed
+        if failed:
+            # blocked: the batch stays in raw for the owner to inspect, nothing downstream is refreshed
+            REPORT["mart_kept"] = mart_fingerprint(con)
+            return False
+        # passed: the batch's versions join the price history under the same key as the API load
+        before = con.execute("SELECT count(*) FROM raw.supplier_prices").fetchall()[0][0]
+        con.execute(f"""INSERT OR IGNORE INTO raw.supplier_prices ({', '.join(PRICE_COLS)})
+                        SELECT {', '.join(PRICE_COLS)} FROM raw.supplier_batch""")
+        REPORT["contract"]["versions_added"] = con.execute("SELECT count(*) FROM raw.supplier_prices").fetchall()[0][0] - before
+    return True
 
 
 @step
