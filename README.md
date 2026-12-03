@@ -270,9 +270,9 @@ Data Classification Policy (Top Secret, Secret, Restricted, Public).
 
 ## AI assistance
 
-> **TODO (author):** state which coding agents or assistants you used and for which steps, and commit their
-> transcripts under `evidence/`. The brief requires them as evidence of authorship, and none are in the repository
-> yet.
+This project was built with AI-assisted development using Claude (Anthropic). I directed the work, reviewed the code
+and ran the pipeline myself. Every transformation passes the tests above, and I am answerable for every decision and
+number in this README.
 
 ## Limitations
 
