@@ -19,6 +19,8 @@ import sys
 import time
 from pathlib import Path
 
+import requests
+
 LABS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(LABS))
 
@@ -54,10 +56,60 @@ def land_raw():
     con.close()
 
 
+PRICE_COLS = ["price_id", "product_id", "supplier_name", "cost", "currency", "unit", "valid_from", "updated_at", "incoterm"]
+
+
+def fetch_since(base_url: str, since: str = "") -> tuple[list[dict], int]:
+    """Follow every page from `updated_since`; on a 429 wait Retry-After and repeat the same request (Lab 2.1)."""
+    records, throttled, params = [], 0, {"updated_since": since}
+    while True:
+        resp = requests.get(f"{base_url}/prices", params=params, timeout=10)
+        if resp.status_code == 429:
+            throttled += 1
+            time.sleep(float(resp.headers.get("Retry-After", "1")))
+            continue
+        resp.raise_for_status()
+        page = resp.json()
+        records += page["data"]
+        if not page["next_cursor"]:
+            return records, throttled
+        params = {"cursor": page["next_cursor"]}
+
+
 @step
 def ingest_supplier_api() -> int:
     """Incremental, idempotent load of the supplier price API: a key per version and a stored cursor (Lab 2.1)."""
-    raise NotImplementedError("your code here")
+    api = Q.SupplierAPI(release=2)  # the API as it stood on 31 October
+    con = Q.connect(DB)
+    try:
+        con.execute("CREATE SCHEMA IF NOT EXISTS raw")
+        con.execute("""CREATE TABLE IF NOT EXISTS raw.supplier_prices (
+            price_id VARCHAR, product_id VARCHAR, supplier_name VARCHAR, cost VARCHAR, currency VARCHAR, unit VARCHAR,
+            valid_from DATE, updated_at TIMESTAMPTZ, incoterm VARCHAR, loaded_at TIMESTAMPTZ DEFAULT now(),
+            PRIMARY KEY (price_id, updated_at))""")
+        con.execute("CREATE TABLE IF NOT EXISTS raw._load_state (source VARCHAR PRIMARY KEY, cursor VARCHAR, updated TIMESTAMPTZ)")
+
+        row = con.execute("SELECT cursor FROM raw._load_state WHERE source = 'supplier_prices'").fetchall()
+        new, throttled = fetch_since(api.url, row[0][0] if row else "")
+        before = con.execute("SELECT count(*) FROM raw.supplier_prices").fetchall()[0][0]
+        if new:
+            con.execute("BEGIN TRANSACTION")  # rows and cursor change together, or neither does
+            try:
+                con.executemany(f"INSERT OR IGNORE INTO raw.supplier_prices ({', '.join(PRICE_COLS)}) "
+                                f"VALUES ({', '.join('?' * len(PRICE_COLS))})",
+                                [[r.get(c) for c in PRICE_COLS] for r in new])
+                con.execute("INSERT OR REPLACE INTO raw._load_state VALUES ('supplier_prices', ?, now())",
+                            [max(r["updated_at"] for r in new)])
+                con.execute("COMMIT")
+            except Exception:
+                con.execute("ROLLBACK")
+                raise
+        inserted = con.execute("SELECT count(*) FROM raw.supplier_prices").fetchall()[0][0] - before
+    finally:
+        con.close()
+        api.stop()
+    REPORT["supplier_api"] = {"fetched": len(new), "inserted": inserted, "throttled": throttled, "requests": api.requests}
+    return inserted
 
 
 @step
