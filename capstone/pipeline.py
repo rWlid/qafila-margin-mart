@@ -112,10 +112,70 @@ def ingest_supplier_api() -> int:
     return inserted
 
 
+SUPPLIER_COLS = ["supplier_id", "name_en", "name_ar", "country", "currency", "payment_terms_days", "contact_name",
+                 "contact_email", "iban", "contract_ref"]
+
+
 @step
 def ingest_supplier_changes() -> int:
     """Apply the change feed by log position and keep supplier history as a type 2 table (Lab 2.3)."""
-    raise NotImplementedError("your code here")
+    s = Q.posix(Q.RAW / "suppliers")
+    cols = ", ".join(SUPPLIER_COLS)
+    with Q.connect(DB) as con:
+        con.execute("CREATE SCHEMA IF NOT EXISTS raw")
+        con.execute(f"CREATE OR REPLACE TABLE raw.supplier_snapshot AS SELECT * FROM read_csv('{s}/suppliers_2026-08-01.csv')")
+        # the feed as delivered: arrival order, the source's log position (lsn) and the commit time
+        con.execute(f"""CREATE OR REPLACE TABLE raw.supplier_feed AS
+            SELECT row_number() OVER () AS arrival, op, before, after,
+                   source.lsn AS lsn, make_timestamptz(source.ts_ms * 1000) AS changed_at
+            FROM read_json('{s}/supplier_changes.jsonl', format = 'newline_delimited')""")
+        dupes = con.execute("SELECT count(*) - count(DISTINCT lsn) FROM raw.supplier_feed").fetchall()[0][0]
+        late = con.execute("""
+            WITH f AS (SELECT DISTINCT ON (lsn) * FROM raw.supplier_feed ORDER BY lsn, arrival)
+            SELECT count(*) FROM (
+              SELECT lsn < max(lsn) OVER (PARTITION BY coalesce(after.supplier_id, before.supplier_id) ORDER BY arrival
+                                          ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS is_late
+              FROM f) WHERE is_late""").fetchall()[0][0]
+
+        # latest state: the change with the highest lsn per supplier, merged into a copy of the snapshot
+        con.execute("CREATE OR REPLACE TABLE raw.suppliers AS SELECT * FROM raw.supplier_snapshot")
+        con.execute("""CREATE OR REPLACE TEMP TABLE latest AS
+            SELECT op, coalesce(after.supplier_id, before.supplier_id) AS sid, after.*
+            FROM raw.supplier_feed
+            QUALIFY row_number() OVER (PARTITION BY coalesce(after.supplier_id, before.supplier_id) ORDER BY lsn DESC) = 1""")
+        con.execute(f"""
+            MERGE INTO raw.suppliers AS t USING latest AS s ON t.supplier_id = s.sid
+            WHEN MATCHED AND s.op = 'd' THEN DELETE
+            WHEN MATCHED THEN UPDATE SET {', '.join(f'{c} = s.{c}' for c in SUPPLIER_COLS[1:])}
+            WHEN NOT MATCHED AND s.op <> 'd' THEN INSERT ({cols}) VALUES ({', '.join('s.' + c for c in SUPPLIER_COLS)})""")
+        truth = f"read_csv('{s}/suppliers_2026-10-31.csv')"
+        unreconciled = con.execute(f"""SELECT count(*) FROM (
+            (SELECT * FROM raw.suppliers EXCEPT SELECT * FROM {truth})
+            UNION ALL (SELECT * FROM {truth} EXCEPT SELECT * FROM raw.suppliers))""").fetchall()[0][0]
+
+        # type 2 history: one row per version, valid_from inclusive, valid_to exclusive (NULL = current);
+        # a delete ends the last version and starts none. The models read it as raw.supplier_history.
+        con.execute(f"""CREATE OR REPLACE TABLE raw.supplier_history AS
+            WITH versions AS (
+              SELECT {cols}, TIMESTAMPTZ '2026-08-01 00:00:00+03' AS valid_from, 0 AS lsn, false AS is_delete
+              FROM raw.supplier_snapshot
+              UNION ALL
+              SELECT DISTINCT ON (lsn) {', '.join('after.' + c for c in SUPPLIER_COLS)}, changed_at, lsn, false
+              FROM raw.supplier_feed WHERE op IN ('c', 'u')
+              UNION ALL
+              SELECT DISTINCT ON (lsn) before.supplier_id, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, changed_at, lsn, true
+              FROM raw.supplier_feed WHERE op = 'd'),
+            ranged AS (
+              SELECT *, lead(valid_from) OVER (PARTITION BY supplier_id ORDER BY lsn) AS valid_to FROM versions)
+            SELECT {cols}, valid_from, valid_to FROM ranged WHERE NOT is_delete ORDER BY supplier_id, valid_from""")
+        versions, current = con.execute(
+            "SELECT count(*), count(*) FILTER (WHERE valid_to IS NULL) FROM raw.supplier_history").fetchall()[0]
+        overlaps = con.execute("""SELECT count(*) FROM raw.supplier_history a JOIN raw.supplier_history b USING (supplier_id)
+            WHERE a.valid_from < b.valid_from
+              AND coalesce(a.valid_to, TIMESTAMPTZ '9999-12-31 00:00:00+00') > b.valid_from""").fetchall()[0][0]
+    REPORT["supplier_changes"] = {"duplicate_deliveries": dupes, "late_events": late, "versions": versions,
+                                  "current": current, "overlapping_ranges": overlaps, "rows_not_reconciled": unreconciled}
+    return versions
 
 
 @step
