@@ -1,0 +1,388 @@
+{
+ "steps": [
+  {
+   "step": "land_raw",
+   "status": "done",
+   "seconds": 0.54
+  },
+  {
+   "step": "ingest_supplier_api",
+   "status": "done",
+   "seconds": 1.23
+  },
+  {
+   "step": "ingest_supplier_changes",
+   "status": "done",
+   "seconds": 0.31
+  },
+  {
+   "step": "contract_gate",
+   "status": "done",
+   "seconds": 0.18
+  },
+  {
+   "step": "clean_supplier_prices",
+   "status": "done",
+   "seconds": 1.35
+  },
+  {
+   "step": "build_models",
+   "status": "done",
+   "seconds": 0.62
+  },
+  {
+   "step": "backfill",
+   "status": "done",
+   "seconds": 0.2
+  },
+  {
+   "step": "run_tests",
+   "status": "done",
+   "seconds": 1.62
+  },
+  {
+   "step": "write_iceberg",
+   "status": "done",
+   "seconds": 3.3
+  },
+  {
+   "step": "govern",
+   "status": "done",
+   "seconds": 1.7
+  }
+ ],
+ "row_counts": {
+  "mart.dim_customer": 240,
+  "mart.dim_customer_min": 240,
+  "mart.dim_product": 58,
+  "mart.dim_supplier": 52,
+  "mart.fct_order_line": 17665,
+  "mart.margin_monthly": 3,
+  "raw._load_state": 1,
+  "raw.customers": 239,
+  "raw.order_lines": 18630,
+  "raw.orders": 5257,
+  "raw.prices": 102,
+  "raw.products": 58,
+  "raw.shipments": 5050,
+  "raw.supplier_batch": 37,
+  "raw.supplier_feed": 38,
+  "raw.supplier_history": 52,
+  "raw.supplier_prices": 164,
+  "raw.supplier_snapshot": 18,
+  "raw.suppliers": 19,
+  "stg.customers": 239,
+  "stg.order_lines": 18403,
+  "stg.orders": 5257,
+  "stg.prices": 102,
+  "stg.products": 58,
+  "stg.shipments": 5050,
+  "stg.supplier_prices_clean": 102
+ },
+ "tests": {
+  "API: the two 503s were absorbed by retries": true,
+  "fct_order_line: one row per (order_id, line_no)": true,
+  "fct_order_line: every line of a confirmed order, once": true,
+  "fct_order_line: no cancelled or re-sent line": true,
+  "margin_monthly: one row per month": true,
+  "dim_customer: customer_id unique and not null": true,
+  "dim_product: product_id unique and not null": true,
+  "dim_supplier: supplier_key unique and not null": true,
+  "raw.supplier_prices: one row per version (price_id, updated_at)": true,
+  "raw._load_state: the cursor is the latest version loaded from the API": true,
+  "fct -> dim_customer (the unknown member included)": true,
+  "fct -> dim_product": true,
+  "fct -> dim_supplier (the version valid when the order was created)": true,
+  "supplier history: no overlapping ranges": true,
+  "supplier history: one current version per supplier of the source": true,
+  "freight counted once": true,
+  "every supplier spelling maps to the product's supplier": true,
+  "cleaned API prices equal the ERP price list within one halala": true,
+  "finance q1_monthly: every group matches within 5 SAR": true,
+  "finance q2_type_city: every group matches within 5 SAR": true,
+  "finance q3_country_at_order: every group matches within 5 SAR": true,
+  "finance q4_category_month: every group matches within 5 SAR": true,
+  "finance q5_city_after_freight: every group matches within 5 SAR": true,
+  "margin_monthly equals finance's monthly margin": true,
+  "iceberg: partitioned by month(order_date), one file or more per month": true,
+  "iceberg: PyIceberg and DuckDB agree on the current snapshot": true,
+  "iceberg: PyIceberg and DuckDB agree on the first snapshot": true,
+  "iceberg: the current snapshot equals finance's monthly margin": true,
+  "register: every customer and supplier field is classified": true,
+  "register: every level is one of the four national levels": true,
+  "register: no personal field is Public": true,
+  "minimisation: no personal customer field reaches the mart": true,
+  "analyst: raw customer table not readable": true,
+  "analyst: raw supplier table not readable": true,
+  "analyst: no full mobile number": true,
+  "analyst: no full e-mail address of a person": true,
+  "analyst: no full IBAN": true,
+  "analyst: margin by city still answerable": true,
+  "analyst: question 5 still matches finance after masking": true
+ },
+ "run_id": "20261203T105908",
+ "started_at": "2026-12-03T10:59:08+0300",
+ "batch": "fixed",
+ "backfill_month": "2026-10",
+ "supplier_api": {
+  "fetched": 0,
+  "inserted": 0,
+  "throttled": 0,
+  "retries": 2,
+  "requests": 3
+ },
+ "supplier_changes": {
+  "duplicate_deliveries": 3,
+  "late_events": 1,
+  "versions": 52,
+  "current": 19,
+  "overlapping_ranges": 0,
+  "rows_not_reconciled": 0
+ },
+ "contract": {
+  "contract": "qafila-supplier-prices",
+  "version": "1.0.0",
+  "batch": "batch_2026-11-01_fixed.jsonl",
+  "checks": [
+   {
+    "id": "price_versions_unique",
+    "value": 0,
+    "passed": true,
+    "error": null
+   },
+   {
+    "id": "batch_not_empty",
+    "value": 37,
+    "passed": true,
+    "error": null
+   },
+   {
+    "id": "price_id_present",
+    "value": true,
+    "passed": true,
+    "error": null
+   },
+   {
+    "id": "price_id_not_null",
+    "value": 0,
+    "passed": true,
+    "error": null
+   },
+   {
+    "id": "product_id_present",
+    "value": true,
+    "passed": true,
+    "error": null
+   },
+   {
+    "id": "product_known",
+    "value": 0,
+    "passed": true,
+    "error": null
+   },
+   {
+    "id": "supplier_name_present",
+    "value": true,
+    "passed": true,
+    "error": null
+   },
+   {
+    "id": "cost_present",
+    "value": true,
+    "passed": true,
+    "error": null
+   },
+   {
+    "id": "cost_positive_number",
+    "value": 0,
+    "passed": true,
+    "error": null
+   },
+   {
+    "id": "currency_present",
+    "value": true,
+    "passed": true,
+    "error": null
+   },
+   {
+    "id": "currency_accepted",
+    "value": 0,
+    "passed": true,
+    "error": null
+   },
+   {
+    "id": "unit_present",
+    "value": true,
+    "passed": true,
+    "error": null
+   },
+   {
+    "id": "unit_accepted",
+    "value": 0,
+    "passed": true,
+    "error": null
+   },
+   {
+    "id": "valid_from_present",
+    "value": true,
+    "passed": true,
+    "error": null
+   },
+   {
+    "id": "updated_at_present",
+    "value": true,
+    "passed": true,
+    "error": null
+   }
+  ],
+  "versions_added": 0
+ },
+ "contract_failed_checks": [],
+ "cleaning_rules": [
+  {
+   "rule": "digits",
+   "column": "cost_text",
+   "rows_changed": 21
+  },
+  {
+   "rule": "to_sar",
+   "column": "cost_sar",
+   "rows_changed": 102
+  },
+  {
+   "rule": "per_piece",
+   "column": "cost_piece_sar",
+   "rows_changed": 102
+  },
+  {
+   "rule": "name_key",
+   "column": "name_key",
+   "rows_changed": 102
+  },
+  {
+   "rule": "supplier_id",
+   "column": "supplier_id",
+   "rows_changed": 102
+  }
+ ],
+ "models": {
+  "built": [
+   "stg.orders",
+   "stg.order_lines",
+   "stg.products",
+   "stg.customers",
+   "stg.prices",
+   "stg.shipments",
+   "mart.dim_customer",
+   "mart.dim_product",
+   "mart.dim_supplier",
+   "mart.fct_order_line",
+   "mart.margin_monthly"
+  ],
+  "months_written": []
+ },
+ "backfill": {
+  "month": "2026-10",
+  "run_id": "20261203T105908",
+  "built_by_before": {
+   "2026-08": "20261203T105848",
+   "2026-09": "20261203T105848",
+   "2026-10": "20261203T105848"
+  },
+  "built_by_after": {
+   "2026-08": "20261203T105848",
+   "2026-09": "20261203T105848",
+   "2026-10": "20261203T105908"
+  }
+ },
+ "test_failing_rows": {
+  "fct_order_line: one row per (order_id, line_no)": 0,
+  "fct_order_line: every line of a confirmed order, once": 0,
+  "fct_order_line: no cancelled or re-sent line": 0,
+  "margin_monthly: one row per month": 0,
+  "dim_customer: customer_id unique and not null": 0,
+  "dim_product: product_id unique and not null": 0,
+  "dim_supplier: supplier_key unique and not null": 0,
+  "raw.supplier_prices: one row per version (price_id, updated_at)": 0,
+  "raw._load_state: the cursor is the latest version loaded from the API": 0,
+  "fct -> dim_customer (the unknown member included)": 0,
+  "fct -> dim_product": 0,
+  "fct -> dim_supplier (the version valid when the order was created)": 0,
+  "supplier history: no overlapping ranges": 0,
+  "supplier history: one current version per supplier of the source": 0,
+  "freight counted once": 0,
+  "every supplier spelling maps to the product's supplier": 0,
+  "cleaned API prices equal the ERP price list within one halala": 0
+ },
+ "reconciliation": {
+  "q1_monthly": {
+   "groups": 3,
+   "matched": 3,
+   "largest_difference_sar": 0.09
+  },
+  "q2_type_city": {
+   "groups": 13,
+   "matched": 13,
+   "largest_difference_sar": 0.03
+  },
+  "q3_country_at_order": {
+   "groups": 5,
+   "matched": 5,
+   "largest_difference_sar": 0.1
+  },
+  "q4_category_month": {
+   "groups": 18,
+   "matched": 18,
+   "largest_difference_sar": 0.07
+  },
+  "q5_city_after_freight": {
+   "groups": 4,
+   "matched": 4,
+   "largest_difference_sar": 0.04
+  }
+ },
+ "iceberg": {
+  "table": "mart.margin_lines",
+  "partition_spec": "[\n  1000: order_month: month(3)\n]",
+  "snapshots": 5,
+  "first_snapshot": 5587496769352218446,
+  "current_snapshot": 4863100305816354000,
+  "data_files": 3,
+  "rows": 17665,
+  "months_in_first_snapshot": [
+   "2026-08"
+  ],
+  "margin_by_month_current": [
+   [
+    "2026-08",
+    5413127.73
+   ],
+   [
+    "2026-09",
+    4807938.45
+   ],
+   [
+    "2026-10",
+    4985707.94
+   ]
+  ]
+ },
+ "governance": {
+  "register": "governance/classification_register.csv",
+  "fields": 20,
+  "personal_fields": [
+   "customers.contact_name",
+   "customers.email",
+   "customers.mobile",
+   "suppliers.contact_name"
+  ],
+  "analyst_database": "artifacts/capstone/analyst.duckdb",
+  "analyst_tables": [
+   "customers",
+   "suppliers",
+   "margin_lines"
+  ]
+ },
+ "mart_refreshed": true,
+ "total_seconds": 11.05
+}

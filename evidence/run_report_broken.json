@@ -1,0 +1,181 @@
+{
+ "steps": [
+  {
+   "step": "land_raw",
+   "status": "done",
+   "seconds": 0.56
+  },
+  {
+   "step": "ingest_supplier_api",
+   "status": "done",
+   "seconds": 1.22
+  },
+  {
+   "step": "ingest_supplier_changes",
+   "status": "done",
+   "seconds": 0.35
+  },
+  {
+   "step": "contract_gate",
+   "status": "done",
+   "seconds": 0.34
+  }
+ ],
+ "row_counts": {
+  "mart.dim_customer": 240,
+  "mart.dim_customer_min": 240,
+  "mart.dim_product": 58,
+  "mart.dim_supplier": 52,
+  "mart.fct_order_line": 17665,
+  "mart.margin_monthly": 3,
+  "raw._load_state": 1,
+  "raw.customers": 239,
+  "raw.order_lines": 18630,
+  "raw.orders": 5257,
+  "raw.prices": 102,
+  "raw.products": 58,
+  "raw.shipments": 5050,
+  "raw.supplier_batch": 37,
+  "raw.supplier_feed": 38,
+  "raw.supplier_history": 52,
+  "raw.supplier_prices": 164,
+  "raw.supplier_snapshot": 18,
+  "raw.suppliers": 19,
+  "stg.customers": 239,
+  "stg.order_lines": 18403,
+  "stg.orders": 5257,
+  "stg.prices": 102,
+  "stg.products": 58,
+  "stg.shipments": 5050,
+  "stg.supplier_prices_clean": 102
+ },
+ "tests": {
+  "API: the two 503s were absorbed by retries": true
+ },
+ "run_id": "20261203T105904",
+ "started_at": "2026-12-03T10:59:04+0300",
+ "batch": "broken",
+ "backfill_month": null,
+ "supplier_api": {
+  "fetched": 0,
+  "inserted": 0,
+  "throttled": 0,
+  "retries": 2,
+  "requests": 3
+ },
+ "supplier_changes": {
+  "duplicate_deliveries": 3,
+  "late_events": 1,
+  "versions": 52,
+  "current": 19,
+  "overlapping_ranges": 0,
+  "rows_not_reconciled": 0
+ },
+ "contract": {
+  "contract": "qafila-supplier-prices",
+  "version": "1.0.0",
+  "batch": "batch_2026-11-01.jsonl",
+  "checks": [
+   {
+    "id": "price_versions_unique",
+    "value": 0,
+    "passed": true,
+    "error": null
+   },
+   {
+    "id": "batch_not_empty",
+    "value": 37,
+    "passed": true,
+    "error": null
+   },
+   {
+    "id": "price_id_present",
+    "value": true,
+    "passed": true,
+    "error": null
+   },
+   {
+    "id": "price_id_not_null",
+    "value": 0,
+    "passed": true,
+    "error": null
+   },
+   {
+    "id": "product_id_present",
+    "value": true,
+    "passed": true,
+    "error": null
+   },
+   {
+    "id": "product_known",
+    "value": 0,
+    "passed": true,
+    "error": null
+   },
+   {
+    "id": "supplier_name_present",
+    "value": true,
+    "passed": true,
+    "error": null
+   },
+   {
+    "id": "cost_present",
+    "value": false,
+    "passed": false,
+    "error": null
+   },
+   {
+    "id": "cost_positive_number",
+    "value": null,
+    "passed": false,
+    "error": "Binder Error: Referenced column \"cost\" not found in FROM clause!"
+   },
+   {
+    "id": "currency_present",
+    "value": true,
+    "passed": true,
+    "error": null
+   },
+   {
+    "id": "currency_accepted",
+    "value": 0,
+    "passed": true,
+    "error": null
+   },
+   {
+    "id": "unit_present",
+    "value": true,
+    "passed": true,
+    "error": null
+   },
+   {
+    "id": "unit_accepted",
+    "value": 0,
+    "passed": true,
+    "error": null
+   },
+   {
+    "id": "valid_from_present",
+    "value": true,
+    "passed": true,
+    "error": null
+   },
+   {
+    "id": "updated_at_present",
+    "value": true,
+    "passed": true,
+    "error": null
+   }
+  ]
+ },
+ "contract_failed_checks": [
+  "cost_present",
+  "cost_positive_number"
+ ],
+ "mart_kept": {
+  "months": 3,
+  "total_margin": 15206774.12
+ },
+ "mart_refreshed": false,
+ "total_seconds": 2.47
+}

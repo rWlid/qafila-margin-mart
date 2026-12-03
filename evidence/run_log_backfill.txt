@@ -1,0 +1,53 @@
+# 2026-12-03T10:59:07+03:00  uv run python capstone/pipeline.py --backfill 2026-10
+land_raw               done in 0.54 s
+ingest_supplier_api    done in 1.23 s
+ingest_supplier_changes done in 0.31 s
+contract_gate          done in 0.18 s
+clean_supplier_prices  done in 1.35 s
+build_models           done in 0.62 s
+backfill               done in 0.2 s
+run_tests              done in 1.62 s
+write_iceberg          done in 3.3 s
+govern                 done in 1.7 s
+
+39 of 39 tests passed; report: artifacts/capstone/run_report.json
+PASS API: the two 503s were absorbed by retries
+PASS fct_order_line: one row per (order_id, line_no)
+PASS fct_order_line: every line of a confirmed order, once
+PASS fct_order_line: no cancelled or re-sent line
+PASS margin_monthly: one row per month
+PASS dim_customer: customer_id unique and not null
+PASS dim_product: product_id unique and not null
+PASS dim_supplier: supplier_key unique and not null
+PASS raw.supplier_prices: one row per version (price_id, updated_at)
+PASS raw._load_state: the cursor is the latest version loaded from the API
+PASS fct -> dim_customer (the unknown member included)
+PASS fct -> dim_product
+PASS fct -> dim_supplier (the version valid when the order was created)
+PASS supplier history: no overlapping ranges
+PASS supplier history: one current version per supplier of the source
+PASS freight counted once
+PASS every supplier spelling maps to the product's supplier
+PASS cleaned API prices equal the ERP price list within one halala
+PASS finance q1_monthly: every group matches within 5 SAR
+PASS finance q2_type_city: every group matches within 5 SAR
+PASS finance q3_country_at_order: every group matches within 5 SAR
+PASS finance q4_category_month: every group matches within 5 SAR
+PASS finance q5_city_after_freight: every group matches within 5 SAR
+PASS margin_monthly equals finance's monthly margin
+PASS iceberg: partitioned by month(order_date), one file or more per month
+PASS iceberg: PyIceberg and DuckDB agree on the current snapshot
+PASS iceberg: PyIceberg and DuckDB agree on the first snapshot
+PASS iceberg: the current snapshot equals finance's monthly margin
+PASS register: every customer and supplier field is classified
+PASS register: every level is one of the four national levels
+PASS register: no personal field is Public
+PASS minimisation: no personal customer field reaches the mart
+PASS analyst: raw customer table not readable
+PASS analyst: raw supplier table not readable
+PASS analyst: no full mobile number
+PASS analyst: no full e-mail address of a person
+PASS analyst: no full IBAN
+PASS analyst: margin by city still answerable
+PASS analyst: question 5 still matches finance after masking
+

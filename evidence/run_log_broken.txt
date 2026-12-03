@@ -1,0 +1,10 @@
+# 2026-12-03T10:59:03+03:00  uv run python capstone/pipeline.py --batch broken
+land_raw               done in 0.56 s
+ingest_supplier_api    done in 1.22 s
+ingest_supplier_changes done in 0.35 s
+contract_gate          done in 0.34 s
+contract failed: ['cost_present', 'cost_positive_number'] - the mart is not refreshed
+
+1 of 1 tests passed; report: artifacts/capstone/run_report.json
+PASS API: the two 503s were absorbed by retries
+
