@@ -1,0 +1,21 @@
+field,level,personal,purpose_in_mart,reason
+customers.customer_id,Restricted,false,join key of the fact,an internal key that opens every transaction of one customer
+customers.name,Public,false,none (dropped from the analyst's tables),the trading name shown on the shop or hotel sign
+customers.customer_type,Public,false,finance question 2,a business category; disclosure has no impact
+customers.city,Public,false,finance questions 2 and 5,a city; disclosure has no impact
+customers.contact_name,Restricted,true,none (dropped),the name of a natural person
+customers.mobile,Restricted,true,none (dropped),a natural person's phone number
+customers.email,Restricted,true,none (dropped),a natural person's e-mail address
+customers.cr_number,Restricted,false,none (dropped),a commercial registration number tied to the customer's credit file
+customers.credit_limit_sar,Restricted,false,none (dropped),the customer's financial standing with Qafila
+customers.created_at,Restricted,false,none (dropped),internal account history
+suppliers.supplier_id,Restricted,false,join key of the supplier dimension,an internal key that opens a supplier's quotations
+suppliers.name_en,Public,false,none,a company name
+suppliers.name_ar,Public,false,matching price records to suppliers,a company name
+suppliers.country,Public,false,finance question 3,where a company is registered is public knowledge
+suppliers.currency,Public,false,none,the currency a company invoices in; no impact
+suppliers.payment_terms_days,Restricted,false,none (dropped),a negotiated contract term
+suppliers.contact_name,Restricted,true,none (masked to initials),the name of a natural person
+suppliers.contact_email,Public,false,none,a shared role mailbox of the company (sales@ or accounts@): an organisation's contact point and not a person
+suppliers.iban,Restricted,false,none (masked),a bank account number
+suppliers.contract_ref,Restricted,false,none (dropped),identifies a supplier contract

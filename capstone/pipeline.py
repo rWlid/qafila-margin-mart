@@ -485,10 +485,102 @@ def write_iceberg() -> int:
     return rows_duckdb
 
 
+REGISTER = LABS / "governance" / "classification_register.csv"
+LEVELS = ["Top Secret", "Secret", "Restricted", "Public"]   # the national Data Classification Policy's four levels
+ANALYST_DB = OUT / "analyst.duckdb"
+PHONE = re.compile(r"\+9665\d{8}")
+EMAIL = re.compile(r"[A-Za-z0-9._-]+@[A-Za-z0-9.-]+")
+IBAN = re.compile(r"\b[A-Z]{2}\d{20,30}\b")
+ROLE_MAILBOX = re.compile(r"^(sales|accounts\d*|info|orders)@")   # an organisation's shared address, not a person
+
+
+def all_values(c) -> list[str]:
+    out = []
+    for s, t in c.execute("SELECT table_schema, table_name FROM information_schema.tables").fetchall():
+        for row in c.execute(f"SELECT * FROM {s}.{t}").fetchall():
+            out += [str(v) for v in row if v is not None]
+    return out
+
+
+def cannot_read(c, table: str) -> bool:
+    import duckdb
+    try:
+        c.execute(f"SELECT * FROM {table} LIMIT 1").fetchall()
+        return False
+    except duckdb.Error:
+        return True
+
+
+ACCESS_TESTS = {   # each returns True when the rule holds on the analyst's connection
+    "analyst: raw customer table not readable": lambda c: cannot_read(c, "raw.customers"),
+    "analyst: raw supplier table not readable": lambda c: cannot_read(c, "raw.suppliers"),
+    "analyst: no full mobile number": lambda c: not any(PHONE.search(v) for v in all_values(c)),
+    "analyst: no full e-mail address of a person": lambda c: not any(
+        EMAIL.search(v) and not v.startswith("***") and not ROLE_MAILBOX.match(v) for v in all_values(c)),
+    "analyst: no full IBAN": lambda c: not any(IBAN.search(v) for v in all_values(c)),
+    "analyst: margin by city still answerable": lambda c: len(c.execute(
+        "SELECT city, sum(revenue) - sum(cost) FROM margin_lines GROUP BY 1").fetchall()) == 4,
+}
+
+
 @step
 def govern() -> dict:
     """Minimise, mask for the analyst role in its own database, and test access (Lab 4.4)."""
-    raise NotImplementedError("your code here")
+    import csv
+
+    import duckdb
+
+    register = {r["field"]: r for r in csv.DictReader(REGISTER.open(encoding="utf-8"))}
+    personal = {f for f, r in register.items() if r["personal"] == "true"}
+    with Q.connect(DB) as con:
+        fields = ([f"customers.{c}" for c in con.table("raw.customers").columns]
+                  + [f"suppliers.{c}" for c in con.table("raw.suppliers").columns])
+        # minimise: the mart needs the customer's type and city, nothing else about the customer
+        needed = ["customer_id", "customer_type", "city"]
+        con.execute(f"""CREATE OR REPLACE TABLE mart.dim_customer_min AS
+            SELECT {', '.join(needed)} FROM raw.customers UNION ALL SELECT 'Unknown', 'Unknown', 'Unknown'""")
+
+        # the analyst role: its own database file holding only what it may read (a schema with GRANTs in a warehouse)
+        ANALYST_DB.unlink(missing_ok=True)
+        con.execute(f"ATTACH '{Q.posix(ANALYST_DB)}' AS analyst")
+        con.execute(r"""CREATE TABLE analyst.customers AS
+            SELECT customer_id, name, customer_type, city,
+                   regexp_replace(contact_name, '(\w)\w*', '\1.', 'g') AS contact_name,
+                   left(mobile, 4) || repeat('*', length(mobile) - 6) || right(mobile, 2) AS mobile,
+                   regexp_replace(email, '^[^@]+', '***') AS email
+            FROM raw.customers""")
+        con.execute(r"""CREATE TABLE analyst.suppliers AS
+            SELECT supplier_id, name_en, name_ar, country, currency, contact_email,
+                   regexp_replace(contact_name, '(\w)\w*', '\1.', 'g') AS contact_name,
+                   left(iban, 2) || repeat('*', length(iban) - 6) || right(iban, 4) AS iban
+            FROM raw.suppliers""")
+        con.execute("""CREATE TABLE analyst.margin_lines AS
+            SELECT f.order_id, f.line_no, f.order_date, c.customer_type, c.city, p.category,
+                   coalesce(s.country, 'Unknown') AS supplier_country, f.qty_pieces, f.revenue, f.cost, f.freight
+            FROM mart.fct_order_line f JOIN mart.dim_customer_min c USING (customer_id)
+            JOIN mart.dim_product p USING (product_id) LEFT JOIN mart.dim_supplier s USING (supplier_key)""")
+        con.execute("DETACH analyst")
+
+    REPORT["tests"]["register: every customer and supplier field is classified"] = set(fields) <= set(register)
+    REPORT["tests"]["register: every level is one of the four national levels"] = all(
+        r["level"] in LEVELS for r in register.values())
+    REPORT["tests"]["register: no personal field is Public"] = all(register[f]["level"] != "Public" for f in personal)
+    REPORT["tests"]["minimisation: no personal customer field reaches the mart"] = not (
+        set(needed) & {f.split(".")[1] for f in personal if f.startswith("customers.")})
+
+    analyst = duckdb.connect(str(ANALYST_DB), read_only=True)
+    try:
+        results = {name: bool(test(analyst)) for name, test in ACCESS_TESTS.items()}
+        q5 = {r["city"]: r["margin"] for r in Q.reference("finance_answers")["q5_city_after_freight"]}
+        mine = dict(analyst.execute("SELECT city, round(sum(revenue) - sum(cost), 2) FROM margin_lines GROUP BY 1").fetchall())
+        results["analyst: question 5 still matches finance after masking"] = all(abs(float(mine[c]) - q5[c]) < 1 for c in q5)
+    finally:
+        analyst.close()
+    REPORT["tests"].update(results)
+    REPORT["governance"] = {"register": REGISTER.relative_to(LABS).as_posix(), "fields": len(register),
+                            "personal_fields": sorted(personal), "analyst_database": ANALYST_DB.relative_to(LABS).as_posix(),
+                            "analyst_tables": ["customers", "suppliers", "margin_lines"]}
+    return results
 
 
 def report():
